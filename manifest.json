@@ -13,7 +13,7 @@
   "content_scripts": [
     {
       "matches": ["https://music.yandex.ru/*"],
-      "js": ["content.js"],
+      "js": ["button-config.js", "content.js"],
       "run_at": "document_idle"
     }
   ],

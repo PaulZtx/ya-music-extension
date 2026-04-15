@@ -1,24 +1,16 @@
 (() => {
-  // --- Получаем trackId из DOM элемента ---
-  function getTrackIdFromEl(el) {
-    // Яндекс хранит trackId в data-intersection-property-id типа "_r_421_"
-    // Но реальный ID трека можно найти в ссылках внутри элемента
-    const link = el.querySelector('a[href*="/track/"]');
-    if (link) {
-      const m = link.href.match(/\/track\/(\d+)/);
-      if (m) return m[1];
-    }
-    // Или в data-атрибутах
-    const withData = el.querySelector('[data-track-id]');
-    if (withData) return withData.dataset.trackId;
-
-    return null;
+  const buttonModule = globalThis.YM_DL_BUTTON_CONFIG;
+  if (!buttonModule) {
+    console.error('[YM-DL] Конфигурация кнопок не загружена');
+    return;
   }
+
+  const { buttons: BUTTONS, selectors: SELECTORS, states: BUTTON_STATES } = buttonModule;
 
   // --- Скачивание по trackId ---
   async function downloadTrack(trackId, title, btn) {
     const origText = btn.textContent;
-    btn.textContent = '⏳';
+    btn.textContent = BUTTON_STATES.loading;
     btn.disabled = true;
 
     try {
@@ -54,7 +46,7 @@
       const directUrl = `https://${host}/get-mp3/${s}/${ts}${path}`;
 
       // Шаг 3: скачиваем через blob
-      btn.textContent = '📥';
+      btn.textContent = BUTTON_STATES.downloading;
       const audioRes = await fetch(directUrl);
       if (!audioRes.ok) throw new Error(`Ошибка скачивания: ${audioRes.status}`);
 
@@ -70,12 +62,15 @@
       document.body.removeChild(a);
       URL.revokeObjectURL(a.href);
 
-      btn.textContent = '✅';
-      setTimeout(() => { btn.textContent = '⬇️'; btn.disabled = false; }, 3000);
+      btn.textContent = BUTTON_STATES.success;
+      setTimeout(() => {
+        btn.textContent = origText;
+        btn.disabled = false;
+      }, 3000);
 
     } catch (err) {
       console.error('[YM-DL]', err);
-      btn.textContent = '❌';
+      btn.textContent = BUTTON_STATES.error;
       btn.disabled = false;
       setTimeout(() => { btn.textContent = origText; }, 3000);
       alert('Ошибка: ' + err.message);
@@ -83,35 +78,40 @@
   }
 
   // --- UI ---
-  function styleBtn(btn) {
-    btn.style.cssText = `
-      background: none;
-      border: none;
-      cursor: pointer;
-      font-size: 13px;
-      padding: 3px 6px;
-      border-radius: 4px;
-      line-height: 1;
-      opacity: 0.6;
-      transition: opacity 0.15s;
-      vertical-align: middle;
-    `;
+  function applyButtonStyle(btn, buttonConfig) {
+    Object.assign(btn.style, buttonConfig.style);
   }
 
-  function makeBtn(trackId, title) {
-    const btn = document.createElement('button');
-    btn.className = 'ym-dl-btn';
-    btn.textContent = '⬇️';
-    btn.type = 'button';
-    btn.title = `Скачать MP3 (trackId: ${trackId})`;
-    styleBtn(btn);
+  function bindButtonHover(btn, buttonConfig) {
+    btn.addEventListener('mouseenter', () => {
+      if (!btn.disabled) btn.style.opacity = buttonConfig.opacity.hover;
+    });
+    btn.addEventListener('mouseleave', () => {
+      if (!btn.disabled) btn.style.opacity = buttonConfig.opacity.default;
+    });
+  }
 
-    btn.addEventListener('mouseenter', () => { if (!btn.disabled) btn.style.opacity = '1'; });
-    btn.addEventListener('mouseleave', () => { if (!btn.disabled) btn.style.opacity = '0.6'; });
+  function resolveButtonTitle(buttonConfig, payload) {
+    return typeof buttonConfig.title === 'function'
+      ? buttonConfig.title(payload)
+      : buttonConfig.title;
+  }
+
+  function createDownloadButton(buttonConfig, initialPayload, resolvePayload) {
+    const btn = document.createElement('button');
+    btn.className = buttonConfig.className;
+    btn.textContent = BUTTON_STATES.idle;
+    btn.type = 'button';
+    btn.title = resolveButtonTitle(buttonConfig, initialPayload);
+    applyButtonStyle(btn, buttonConfig);
+    bindButtonHover(btn, buttonConfig);
+
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       e.preventDefault();
-      downloadTrack(trackId, title, btn);
+      const payload = resolvePayload ? resolvePayload() : initialPayload;
+      if (!payload?.trackId) return;
+      downloadTrack(payload.trackId, payload.title, btn);
     });
     return btn;
   }
@@ -119,7 +119,7 @@
   // --- Извлекаем trackId разными способами ---
   function extractTrackId(track) {
     // 1. Ссылка внутри трека
-    const link = track.querySelector('a[href*="/track/"]');
+    const link = track.querySelector(SELECTORS.trackLink);
     if (link) {
       const m = link.href.match(/\/track\/(\d+)/);
       if (m) return m[1];
@@ -129,7 +129,7 @@
     const dataEl = track.closest('[data-track-id]') || track.querySelector('[data-track-id]');
     if (dataEl) return dataEl.dataset.trackId;
 
-    // 3. aria-label на родителе — иногда содержит ID в data-intersection-property-id
+    // 3. aria-label на родителе, иногда содержит ID в data-intersection-property-id
     // Ищем в соседних элементах
     const propId = track.closest('[data-intersection-property-id]');
     if (propId) {
@@ -142,36 +142,69 @@
   function extractTitle(track) {
     const label = track.getAttribute('aria-label');
     if (label) return label;
-    const titleEl = track.querySelector('[class*="Meta_title"], [class*="title"]');
+    const titleEl = track.querySelector(SELECTORS.trackTitle);
     return titleEl?.textContent?.trim() || null;
   }
 
-  function injectButtons() {
-    let count = 0;
-    const selectors = [
-      '[class*="CommonTrack_root"]',
-      '[class*="Track_root"]',
-      '[class*="SimpleTrack"]',
-    ];
+  function getPlayerPayload(playerBar) {
+    const trackLink = playerBar.querySelector(SELECTORS.trackLink);
+    const match = trackLink?.href.match(/\/track\/(\d+)/);
+    if (!match) return null;
 
-    selectors.forEach(sel => {
+    const title = [
+      playerBar.querySelector(SELECTORS.playerTitle)?.textContent?.trim(),
+      playerBar.querySelector(SELECTORS.playerArtist)?.textContent?.trim()
+    ].filter(Boolean).join(' — ');
+
+    return { trackId: match[1], title };
+  }
+
+  function injectPlayerBarButton() {
+    const buttonConfig = BUTTONS.playerBar;
+    const playerBar = document.querySelector(SELECTORS.playerBar);
+    if (!playerBar || playerBar.querySelector(`.${buttonConfig.className}`)) return;
+
+    const initialPayload = getPlayerPayload(playerBar);
+    if (!initialPayload?.trackId) return;
+
+    const mountPoint = playerBar.querySelector(SELECTORS.playerMount);
+    if (!mountPoint) return;
+
+    const btn = createDownloadButton(
+      buttonConfig,
+      initialPayload,
+      () => getPlayerPayload(playerBar) || initialPayload
+    );
+    mountPoint.appendChild(btn);
+  }
+
+  function injectTrackListButtons() {
+    let count = 0;
+    const buttonConfig = BUTTONS.trackList;
+
+    SELECTORS.trackRoots.forEach(sel => {
       document.querySelectorAll(sel).forEach(track => {
-        if (track.querySelector('.ym-dl-btn')) return;
+        if (track.querySelector(`.${buttonConfig.className}`)) return;
 
         const trackId = extractTrackId(track);
         if (!trackId) return; // без ID кнопку не добавляем
 
-        const bar = track.querySelector(
-          '[class*="CommonControlsBar_controls"], [class*="ControlsBar"], [class*="controls"]'
-        );
+        const bar = track.querySelector(SELECTORS.trackControls);
         if (!bar) return;
 
         const title = extractTitle(track);
-        bar.insertBefore(makeBtn(trackId, title), bar.lastElementChild);
+        const btn = createDownloadButton(buttonConfig, { trackId, title });
+        bar.insertBefore(btn, bar.lastElementChild);
         count++;
       });
     });
 
+    return count;
+  }
+
+  function injectButtons() {
+    const count = injectTrackListButtons();
+    injectPlayerBarButton();
     if (count > 0) console.log('[YM-DL] Добавлено кнопок:', count);
   }
 
@@ -185,5 +218,5 @@
   }
 
   document.body ? start() : document.addEventListener('DOMContentLoaded', start);
-  console.log('[YM-DL] Загружено ✓');
+  console.log('[YM-DL] Загружено');
 })();
