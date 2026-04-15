@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Яндекс Музыка — Скачать",
+  "version": "2.0.0",
+  "description": "Скачивание треков с Яндекс Музыки в MP3",
+  "permissions": [],
+  "host_permissions": [
+    "https://music.yandex.ru/*",
+    "https://api.music.yandex.ru/*",
+    "https://storage.mds.yandex.net/*",
+    "https://*.storage.yandex.net/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://music.yandex.ru/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "48": "icon.png",
+    "128": "icon.png"
+  }
+}
